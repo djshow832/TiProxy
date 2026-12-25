@@ -35,6 +35,10 @@ func (handler *StaticHandshakeHandler) GetRouter(ConnContext, *pnet.HandshakeRes
 	return handler.rt, nil
 }
 
+func (handler *StaticHandshakeHandler) LookupKeyspace(_ ConnContext, clientInfo router.ClientInfo) (string, error) {
+	return handler.rt.LookupKeyspace(clientInfo)
+}
+
 func (handler *StaticHandshakeHandler) OnHandshake(ConnContext, string, error, ErrorSource) {
 }
 

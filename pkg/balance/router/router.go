@@ -17,9 +17,24 @@ import (
 )
 
 var (
-	ErrNoBackend    = errors.New("no available backend")
-	ErrPortConflict = errors.New("port routing conflict")
+	ErrNoBackend          = errors.New("no available backend")
+	ErrPortConflict       = errors.New("port routing conflict")
+	ErrUnresolvedKeyspace = errors.New("failed to resolve a unique keyspace")
 )
+
+func uniqueKeyspace(keyspaces []string) (string, error) {
+	var keyspace string
+	for _, current := range keyspaces {
+		if current == "" || (keyspace != "" && current != keyspace) {
+			return "", ErrUnresolvedKeyspace
+		}
+		keyspace = current
+	}
+	if keyspace == "" {
+		return "", ErrUnresolvedKeyspace
+	}
+	return keyspace, nil
+}
 
 // ConnEventReceiver receives connection events.
 type ConnEventReceiver interface {
@@ -31,6 +46,9 @@ type ConnEventReceiver interface {
 // Router routes client connections to backends.
 type Router interface {
 	GetBackendSelector(clientInfo ClientInfo) BackendSelector
+	// LookupKeyspace returns the unique keyspace of the backend group that would
+	// receive this connection. It does not open a backend connection.
+	LookupKeyspace(clientInfo ClientInfo) (string, error)
 	HealthyBackendCount() int
 	RefreshBackend()
 	RedirectConnections() error

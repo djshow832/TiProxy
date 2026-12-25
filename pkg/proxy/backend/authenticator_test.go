@@ -5,9 +5,13 @@ package backend
 
 import (
 	"encoding/binary"
+	"net"
 	"strings"
 	"testing"
 
+	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tiproxy/lib/config"
+	"github.com/pingcap/tiproxy/pkg/balance/router"
 	pnet "github.com/pingcap/tiproxy/pkg/proxy/net"
 	"github.com/stretchr/testify/require"
 )
@@ -362,6 +366,140 @@ func TestAuthFail(t *testing.T) {
 		})
 		clean()
 	}
+}
+
+func TestRequireFrontendTLS(t *testing.T) {
+	tc := newTCPConnSuite(t)
+
+	t.Run("enabled rejects plaintext", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.Enabled = true
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.ErrorIs(t, ts.mp.err, ErrFrontendTLSRequired)
+			require.Equal(t, SrcClientHandshake, Error2Source(ts.mp.err))
+			myErr, ok := ts.mc.mysqlErr.(*mysql.MyError)
+			require.True(t, ok)
+			require.Equal(t, uint16(ER_SECURE_TRANSPORT_REQUIRED), myErr.Code)
+		})
+		clean()
+	})
+
+	t.Run("enabled accepts TLS", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability |= pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.Enabled = true
+		})
+		ts.authenticateFirstTime(t, nil)
+		clean()
+	})
+
+	t.Run("public keyspace requires TLS", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PublicKeyspaces = []string{"101"}
+			cfg.proxyConfig.bcConfig.FromPublicEndpoints = func(net.Addr) bool { return true }
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "101", nil
+			}
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.ErrorIs(t, ts.mp.err, ErrFrontendTLSRequired)
+		})
+		clean()
+	})
+
+	t.Run("private entry allows plaintext for public-only keyspace", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PublicKeyspaces = []string{"101"}
+			cfg.proxyConfig.bcConfig.FromPublicEndpoints = func(net.Addr) bool { return false }
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "101", nil
+			}
+		})
+		ts.authenticateFirstTime(t, nil)
+		clean()
+	})
+
+	t.Run("wildcard matches the entry", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PublicKeyspaces = []string{config.RequireFrontendTLSWildcard}
+			cfg.proxyConfig.bcConfig.FromPublicEndpoints = func(net.Addr) bool { return true }
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.ErrorIs(t, ts.mp.err, ErrFrontendTLSRequired)
+		})
+		clean()
+	})
+
+	t.Run("unlisted keyspace allows plaintext", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PrivateKeyspaces = []string{"101"}
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "102", nil
+			}
+		})
+		ts.authenticateFirstTime(t, nil)
+		clean()
+	})
+
+	t.Run("listed keyspace accepts TLS", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability |= pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PrivateKeyspaces = []string{"101"}
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "101", nil
+			}
+		})
+		ts.authenticateFirstTime(t, nil)
+		clean()
+	})
+
+	t.Run("missing keyspace lookup is rejected", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PrivateKeyspaces = []string{"101"}
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.Error(t, ts.mp.err)
+			require.Equal(t, SrcProxyErr, Error2Source(ts.mp.err))
+		})
+		clean()
+	})
+
+	t.Run("unresolved keyspace is rejected", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability &= ^pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PrivateKeyspaces = []string{"101"}
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "", router.ErrUnresolvedKeyspace
+			}
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.ErrorIs(t, ts.mp.err, router.ErrUnresolvedKeyspace)
+			require.Equal(t, SrcProxyErr, Error2Source(ts.mp.err))
+		})
+		clean()
+	})
+
+	t.Run("unresolved keyspace rejects TLS clients too", func(t *testing.T) {
+		ts, clean := newTestSuite(t, tc, func(cfg *testConfig) {
+			cfg.clientConfig.capability |= pnet.ClientSSL
+			cfg.proxyConfig.bcConfig.RequireFrontendTLS.PrivateKeyspaces = []string{"101"}
+			cfg.proxyConfig.handler.lookupKeyspace = func(ConnContext, router.ClientInfo) (string, error) {
+				return "", router.ErrUnresolvedKeyspace
+			}
+		})
+		ts.authenticateFirstTime(t, func(t *testing.T, ts *testSuite) {
+			require.ErrorIs(t, ts.mp.err, router.ErrUnresolvedKeyspace)
+			require.Equal(t, SrcProxyErr, Error2Source(ts.mp.err))
+		})
+		clean()
+	})
 }
 
 func TestRequireBackendTLS(t *testing.T) {

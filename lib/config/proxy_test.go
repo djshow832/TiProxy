@@ -680,6 +680,7 @@ func TestCloneConfig(t *testing.T) {
 	cfg.Labels = map[string]string{"a": "b"}
 	cfg.Proxy.PublicEndpoints = []string{"1.1.1.0/24"}
 	cfg.Proxy.ProxyProtocolNetworks = []string{"10.0.0.0/8"}
+	cfg.Security.RequireFrontendTLS.PublicKeyspaces = []string{"ks-a"}
 	clone := cfg.Clone()
 	require.Equal(t, cfg, *clone)
 	cfg.Labels["c"] = "d"
@@ -688,12 +689,14 @@ func TestCloneConfig(t *testing.T) {
 	cfg.Proxy.FailBackendList[0] = "db-tidb-9"
 	cfg.Proxy.BackendClusters[0].Name = "cluster-updated"
 	cfg.Proxy.BackendClusters[0].NSServers[0] = "10.0.0.9"
+	cfg.Security.RequireFrontendTLS.PublicKeyspaces[0] = "ks-b"
 	require.NotContains(t, clone.Labels, "c")
 	require.Equal(t, []string{"1.1.1.0/24"}, clone.Proxy.PublicEndpoints)
 	require.Equal(t, []string{"10.0.0.0/8"}, clone.Proxy.ProxyProtocolNetworks)
 	require.Equal(t, []string{"db-tidb-0", "db-tidb-1"}, clone.Proxy.FailBackendList)
 	require.Equal(t, "cluster-a", clone.Proxy.BackendClusters[0].Name)
 	require.Equal(t, []string{"10.0.0.2", "10.0.0.3"}, clone.Proxy.BackendClusters[0].NSServers)
+	require.Equal(t, []string{"ks-a"}, clone.Security.RequireFrontendTLS.PublicKeyspaces)
 }
 
 func TestGetBackendClusters(t *testing.T) {

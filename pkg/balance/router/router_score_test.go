@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"math/rand"
+	"net"
 	"reflect"
 	"slices"
 	"strconv"
@@ -2212,6 +2213,40 @@ func TestRouteBackendsWithSameAddrDifferentIDs(t *testing.T) {
 	require.Equal(t, "shared:4000", first.Addr())
 	require.Equal(t, "shared:4000", second.Addr())
 	require.NotEqual(t, first.ID(), second.ID())
+}
+
+func TestLookupKeyspace(t *testing.T) {
+	lg, _ := logger.CreateLoggerForTest(t)
+	rt := NewScoreBasedRouter(lg)
+	cfg := &config.Config{
+		Balance: config.Balance{
+			RoutingRule: config.MatchProxyCIDRStr,
+		},
+	}
+	bo := newMockBackendObserver()
+	rt.Init(context.Background(), bo, simpleBpCreator, newMockConfigGetter(cfg), make(chan *config.Config))
+	t.Cleanup(bo.Close)
+	t.Cleanup(rt.Close)
+
+	bo.addBackend("tidb-a:4000", map[string]string{"cidr": "10.0.0.0/24", "keyspace": "101"})
+	bo.addBackend("tidb-b:4000", map[string]string{"cidr": "10.0.1.0/24", "keyspace": "102"})
+	bo.notify(nil)
+	require.Eventually(t, func() bool {
+		rt.Lock()
+		defer rt.Unlock()
+		return len(rt.groups) == 2
+	}, 3*time.Second, 10*time.Millisecond)
+
+	keyspace, err := rt.LookupKeyspace(ClientInfo{ProxyAddr: &net.TCPAddr{IP: net.ParseIP("10.0.0.8"), Port: 1}})
+	require.NoError(t, err)
+	require.Equal(t, "101", keyspace)
+
+	keyspace, err = rt.LookupKeyspace(ClientInfo{ProxyAddr: &net.TCPAddr{IP: net.ParseIP("10.0.1.8"), Port: 1}})
+	require.NoError(t, err)
+	require.Equal(t, "102", keyspace)
+
+	_, err = rt.LookupKeyspace(ClientInfo{ProxyAddr: &net.TCPAddr{IP: net.ParseIP("10.0.2.8"), Port: 1}})
+	require.ErrorIs(t, err, ErrUnresolvedKeyspace)
 }
 
 func findGroupByValues(t *testing.T, router *ScoreBasedRouter, values []string) *Group {

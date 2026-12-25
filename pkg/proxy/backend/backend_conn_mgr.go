@@ -103,6 +103,8 @@ type BCConfig struct {
 	ConnBufferSize    int
 	ProxyProtocol     bool
 	RequireBackendTLS bool
+	// RequireFrontendTLS is snapshotted when the connection is accepted.
+	RequireFrontendTLS config.RequireFrontendTLS
 	// ProxyProtocolNetworks, when non-empty, is the only set of real TCP peers that may
 	// send a PROXY header. Nil or empty accepts a header from any peer.
 	ProxyProtocolNetworks []*net.IPNet

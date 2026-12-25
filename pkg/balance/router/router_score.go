@@ -92,6 +92,23 @@ func (r *ScoreBasedRouter) Init(ctx context.Context, ob observer.BackendObserver
 	}, r.logger)
 }
 
+// LookupKeyspace implements Router.LookupKeyspace.
+func (router *ScoreBasedRouter) LookupKeyspace(clientInfo ClientInfo) (string, error) {
+	router.Lock()
+	defer router.Unlock()
+	if router.observeError != nil {
+		return "", router.observeError
+	}
+	group, err := router.routeToGroup(clientInfo)
+	if err != nil {
+		return "", err
+	}
+	if group == nil {
+		return "", ErrUnresolvedKeyspace
+	}
+	return group.uniqueKeyspace()
+}
+
 // GetBackendSelector implements Router.GetBackendSelector interface.
 func (router *ScoreBasedRouter) GetBackendSelector(clientInfo ClientInfo) BackendSelector {
 	var group *Group

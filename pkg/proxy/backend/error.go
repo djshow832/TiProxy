@@ -19,16 +19,17 @@ var (
 
 // These errors are used to track internal errors.
 var (
-	ErrClientCap        = errors.New("Verify client capability failed, please upgrade the client")
-	ErrClientHandshake  = errors.New("Fails to handshake with the client")
-	ErrClientAuthFail   = errors.New("Authentication fails")
-	ErrProxyErr         = errors.New("Other serverless error")
-	ErrProxyNoBackend   = errors.New("No available TiDB instances, please make sure TiDB is available")
-	ErrProxyNoTLS       = errors.New("Require TLS enabled on TiProxy when require-backend-tls=true")
-	ErrBackendCap       = errors.New("Verify TiDB capability failed, please upgrade TiDB")
-	ErrBackendHandshake = errors.New("TiProxy fails to connect to TiDB, please make sure TiDB is available")
-	ErrBackendNoTLS     = errors.New("Require TLS enabled on TiDB when require-backend-tls=true")
-	ErrBackendPPV2      = errors.New("TiProxy fails to connect to TiDB, please make sure TiDB proxy-protocol is set correctly. If this error still exists, please contact PingCAP")
+	ErrClientCap           = errors.New("Verify client capability failed, please upgrade the client")
+	ErrClientHandshake     = errors.New("Fails to handshake with the client")
+	ErrClientAuthFail      = errors.New("Authentication fails")
+	ErrProxyErr            = errors.New("Other serverless error")
+	ErrProxyNoBackend      = errors.New("No available TiDB instances, please make sure TiDB is available")
+	ErrProxyNoTLS          = errors.New("Require TLS enabled on TiProxy when require-backend-tls=true")
+	ErrFrontendTLSRequired = errors.New("Connections using insecure transport are prohibited while require-frontend-tls is enabled")
+	ErrBackendCap          = errors.New("Verify TiDB capability failed, please upgrade TiDB")
+	ErrBackendHandshake    = errors.New("TiProxy fails to connect to TiDB, please make sure TiDB is available")
+	ErrBackendNoTLS        = errors.New("Require TLS enabled on TiDB when require-backend-tls=true")
+	ErrBackendPPV2         = errors.New("TiProxy fails to connect to TiDB, please make sure TiDB proxy-protocol is set correctly. If this error still exists, please contact PingCAP")
 )
 
 // ErrToClient returns the error that needs to be sent to the client.
@@ -116,7 +117,7 @@ func Error2Source(err error) ErrorSource {
 		// We assume the clients and TiDB are right and treat it as TiProxy bugs.
 		return SrcProxyMalformed
 	case errors.Is(err, ErrClientHandshake), errors.Is(err, ErrClientCap), errors.Is(err, pnet.ErrPacketTooLarge),
-		errors.Is(err, pnet.ErrUntrustedProxyProtocol):
+		errors.Is(err, pnet.ErrUntrustedProxyProtocol), errors.Is(err, ErrFrontendTLSRequired):
 		return SrcClientHandshake
 	case errors.Is(err, ErrClientAuthFail):
 		return SrcClientAuthFail

@@ -5,11 +5,15 @@ package config
 
 import (
 	"crypto/tls"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pingcap/tiproxy/lib/util/errors"
 )
+
+// RequireFrontendTLSWildcard matches every connection on one SQL entry.
+const RequireFrontendTLSWildcard = "*"
 
 // MaxRSAKeySize is the largest RSA modulus auto-certs will generate.
 // Bigger sizes make key generation block for minutes while config reload runs.
@@ -33,6 +37,11 @@ func (c TLSConfig) HasCert() bool {
 
 func (c TLSConfig) HasCA() bool {
 	return c.CA != ""
+}
+
+// HasFrontendCert reports whether the SQL listener can terminate client TLS.
+func (c TLSConfig) HasFrontendCert() bool {
+	return (c.Cert != "" && c.Key != "") || c.AutoCerts
 }
 
 func (s *Security) Check() error {
@@ -79,7 +88,100 @@ func (s *Security) Check() error {
 			return errors.Wrapf(err, "invalid %s", field.name)
 		}
 	}
+	if err := s.RequireFrontendTLS.Check(); err != nil {
+		return err
+	}
+	if s.RequireFrontendTLS.Active() && !s.ServerSQLTLS.HasFrontendCert() {
+		return errors.Wrapf(ErrInvalidConfigValue, "security.require-frontend-tls requires a usable security.server-tls certificate")
+	}
 	return nil
+}
+
+// RequireFrontendTLS controls whether new frontend SQL connections must use TLS.
+// Dedicated clusters use Enabled. Premium and Essential V2 list keyspaces per entry.
+type RequireFrontendTLS struct {
+	Enabled          bool     `yaml:"enabled" toml:"enabled" json:"enabled" reloadable:"true"`
+	PublicKeyspaces  []string `yaml:"public-keyspaces,omitempty" toml:"public-keyspaces,omitempty" json:"public-keyspaces,omitempty" reloadable:"true"`
+	PrivateKeyspaces []string `yaml:"private-keyspaces,omitempty" toml:"private-keyspaces,omitempty" json:"private-keyspaces,omitempty" reloadable:"true"`
+}
+
+// Clone returns a copy that does not share keyspace slices with the original.
+func (r RequireFrontendTLS) Clone() RequireFrontendTLS {
+	r.PublicKeyspaces = slices.Clone(r.PublicKeyspaces)
+	r.PrivateKeyspaces = slices.Clone(r.PrivateKeyspaces)
+	return r
+}
+
+// Active reports whether any frontend TLS requirement is configured.
+func (r RequireFrontendTLS) Active() bool {
+	return r.Enabled || len(r.PublicKeyspaces) > 0 || len(r.PrivateKeyspaces) > 0
+}
+
+// Check validates the frontend TLS requirement.
+func (r *RequireFrontendTLS) Check() error {
+	if r.Enabled && (len(r.PublicKeyspaces) > 0 || len(r.PrivateKeyspaces) > 0) {
+		return errors.Wrapf(ErrInvalidConfigValue, "security.require-frontend-tls.enabled requires empty public-keyspaces and private-keyspaces")
+	}
+	public, err := normalizeRequireFrontendTLSKeyspaces(r.PublicKeyspaces, "security.require-frontend-tls.public-keyspaces")
+	if err != nil {
+		return err
+	}
+	private, err := normalizeRequireFrontendTLSKeyspaces(r.PrivateKeyspaces, "security.require-frontend-tls.private-keyspaces")
+	if err != nil {
+		return err
+	}
+	r.PublicKeyspaces = public
+	r.PrivateKeyspaces = private
+	return nil
+}
+
+func normalizeRequireFrontendTLSKeyspaces(keyspaces []string, field string) ([]string, error) {
+	if len(keyspaces) == 0 {
+		return keyspaces, nil
+	}
+	normalized := make([]string, 0, len(keyspaces))
+	seen := make(map[string]struct{}, len(keyspaces))
+	for i, keyspace := range keyspaces {
+		keyspace = strings.TrimSpace(keyspace)
+		if keyspace == "" {
+			return nil, errors.Wrapf(ErrInvalidConfigValue, "%s[%d] is empty", field, i)
+		}
+		if _, ok := seen[keyspace]; ok {
+			return nil, errors.Wrapf(ErrInvalidConfigValue, "duplicate %s value %s", field, keyspace)
+		}
+		seen[keyspace] = struct{}{}
+		normalized = append(normalized, keyspace)
+	}
+	if _, hasWildcard := seen[RequireFrontendTLSWildcard]; hasWildcard && len(normalized) != 1 {
+		return nil, errors.Wrapf(ErrInvalidConfigValue, "%s can use %q only as the sole element", field, RequireFrontendTLSWildcard)
+	}
+	return normalized, nil
+}
+
+// RequiresTLS reports whether a new connection on this entry must use TLS.
+// lookupKeyspace is called only when the entry lists specific keyspaces.
+func (r RequireFrontendTLS) RequiresTLS(fromPublic bool, lookupKeyspace func() (string, error)) (bool, error) {
+	if r.Enabled {
+		return true, nil
+	}
+	keyspaces := r.PrivateKeyspaces
+	if fromPublic {
+		keyspaces = r.PublicKeyspaces
+	}
+	switch {
+	case len(keyspaces) == 0:
+		return false, nil
+	case len(keyspaces) == 1 && keyspaces[0] == RequireFrontendTLSWildcard:
+		return true, nil
+	}
+	keyspace, err := lookupKeyspace()
+	if err != nil {
+		return false, err
+	}
+	if keyspace == "" {
+		return false, errors.New("failed to resolve a unique keyspace")
+	}
+	return slices.Contains(keyspaces, keyspace), nil
 }
 
 // ParseAutoExpireDuration parses autocert-expire-duration.
@@ -121,11 +223,12 @@ func canonicalMinTLSVersion(ver string) string {
 }
 
 type Security struct {
-	ServerSQLTLS      TLSConfig         `yaml:"server-tls,omitempty" toml:"server-tls,omitempty" json:"server-tls,omitempty"`
-	ServerHTTPTLS     TLSConfig         `yaml:"server-http-tls,omitempty" toml:"server-http-tls,omitempty" json:"server-http-tls,omitempty"`
-	ClusterTLS        TLSConfig         `yaml:"cluster-tls,omitempty" toml:"cluster-tls,omitempty" json:"cluster-tls,omitempty"`
-	SQLTLS            TLSConfig         `yaml:"sql-tls,omitempty" toml:"sql-tls,omitempty" json:"sql-tls,omitempty"`
-	EncryptionKeyPath string            `yaml:"encryption-key-path,omitempty" toml:"encryption-key-path,omitempty" json:"encryption-key-path,omitempty" reloadable:"true"`
-	RequireBackendTLS bool              `yaml:"require-backend-tls,omitempty" toml:"require-backend-tls,omitempty" json:"require-backend-tls,omitempty" reloadable:"true"`
-	RedactInfoLog     RedactInfoLogType `yaml:"redact-info-log" toml:"redact-info-log" json:"redact-info-log" reloadable:"true"`
+	ServerSQLTLS       TLSConfig          `yaml:"server-tls,omitempty" toml:"server-tls,omitempty" json:"server-tls,omitempty"`
+	ServerHTTPTLS      TLSConfig          `yaml:"server-http-tls,omitempty" toml:"server-http-tls,omitempty" json:"server-http-tls,omitempty"`
+	ClusterTLS         TLSConfig          `yaml:"cluster-tls,omitempty" toml:"cluster-tls,omitempty" json:"cluster-tls,omitempty"`
+	SQLTLS             TLSConfig          `yaml:"sql-tls,omitempty" toml:"sql-tls,omitempty" json:"sql-tls,omitempty"`
+	EncryptionKeyPath  string             `yaml:"encryption-key-path,omitempty" toml:"encryption-key-path,omitempty" json:"encryption-key-path,omitempty" reloadable:"true"`
+	RequireBackendTLS  bool               `yaml:"require-backend-tls,omitempty" toml:"require-backend-tls,omitempty" json:"require-backend-tls,omitempty" reloadable:"true"`
+	RequireFrontendTLS RequireFrontendTLS `yaml:"require-frontend-tls,omitempty" toml:"require-frontend-tls,omitempty" json:"require-frontend-tls,omitempty"`
+	RedactInfoLog      RedactInfoLogType  `yaml:"redact-info-log" toml:"redact-info-log" json:"redact-info-log" reloadable:"true"`
 }

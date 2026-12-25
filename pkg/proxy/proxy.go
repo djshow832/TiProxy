@@ -39,6 +39,7 @@ type serverState struct {
 	maxConnections        uint64
 	connBufferSize        int
 	requireBackendTLS     bool
+	requireFrontendTLS    config.RequireFrontendTLS
 	tcpKeepAlive          bool
 	proxyProtocol         bool
 	gracefulWait          int // graceful-wait-before-shutdown
@@ -187,6 +188,7 @@ func (s *SQLServer) reset(cfg *config.Config) {
 	s.mu.tcpKeepAlive = cfg.Proxy.FrontendKeepalive.Enabled
 	s.mu.maxConnections = cfg.Proxy.MaxConnections
 	s.mu.requireBackendTLS = cfg.Security.RequireBackendTLS
+	s.mu.requireFrontendTLS = cfg.Security.RequireFrontendTLS.Clone()
 	s.mu.proxyProtocol = cfg.Proxy.ProxyProtocol != ""
 	if netErr == nil {
 		s.mu.proxyProtocolNetworks = nets
@@ -322,6 +324,7 @@ func (s *SQLServer) onConn(ctx context.Context, conn net.Conn, addr string) {
 				ProxyProtocol:         s.mu.proxyProtocol,
 				ProxyProtocolNetworks: s.mu.proxyProtocolNetworks,
 				RequireBackendTLS:     s.mu.requireBackendTLS,
+				RequireFrontendTLS:    s.mu.requireFrontendTLS,
 				HealthyKeepAlive:      s.mu.healthyKeepAlive,
 				UnhealthyKeepAlive:    s.mu.unhealthyKeepAlive,
 				ConnBufferSize:        s.mu.connBufferSize,
@@ -341,7 +344,8 @@ func (s *SQLServer) onConn(ctx context.Context, conn net.Conn, addr string) {
 			connBufferMemDelta := clientConn.EstimatedMem()
 			s.connMemory.UpdateConnBufferMemory(connBufferMemDelta)
 		}
-		logger.Debug("new connection", zap.Bool("proxy-protocol", s.mu.proxyProtocol), zap.Bool("require_backend_tls", s.mu.requireBackendTLS))
+		logger.Debug("new connection", zap.Bool("proxy-protocol", s.mu.proxyProtocol), zap.Bool("require_backend_tls", s.mu.requireBackendTLS),
+			zap.Bool("require_frontend_tls", s.mu.requireFrontendTLS.Active()))
 		return s.mu.tcpKeepAlive, logger, connID, clientConn
 	}()
 

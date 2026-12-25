@@ -579,6 +579,9 @@ func TestWatchCfg(t *testing.T) {
 		},
 		Security: config.Security{
 			RequireBackendTLS: true,
+			RequireFrontendTLS: config.RequireFrontendTLS{
+				PublicKeyspaces: []string{"101"},
+			},
 		},
 	}
 	cfgch <- cfg
@@ -586,6 +589,8 @@ func TestWatchCfg(t *testing.T) {
 		server.mu.RLock()
 		defer server.mu.RUnlock()
 		return server.mu.requireBackendTLS == cfg.Security.RequireBackendTLS &&
+			len(server.mu.requireFrontendTLS.PublicKeyspaces) == 1 &&
+			server.mu.requireFrontendTLS.PublicKeyspaces[0] == "101" &&
 			server.mu.maxConnections == cfg.Proxy.MaxConnections &&
 			server.mu.connBufferSize == cfg.Proxy.ConnBufferSize &&
 			server.mu.proxyProtocol == (cfg.Proxy.ProxyProtocol != "") &&

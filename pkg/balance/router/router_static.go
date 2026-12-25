@@ -20,6 +20,15 @@ func NewStaticRouter(addrs []string) *StaticRouter {
 	return &StaticRouter{backends: backends}
 }
 
+// LookupKeyspace implements Router.LookupKeyspace.
+func (r *StaticRouter) LookupKeyspace(_ ClientInfo) (string, error) {
+	keyspaces := make([]string, 0, len(r.backends))
+	for _, backend := range r.backends {
+		keyspaces = append(keyspaces, backend.Keyspace())
+	}
+	return uniqueKeyspace(keyspaces)
+}
+
 func (r *StaticRouter) GetBackendSelector(_ ClientInfo) BackendSelector {
 	return BackendSelector{
 		routeOnce: func(excluded []BackendInst) (BackendInst, error) {

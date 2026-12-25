@@ -12,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
+	"github.com/pingcap/tiproxy/lib/config"
 	"github.com/pingcap/tiproxy/lib/util/errors"
+	"github.com/pingcap/tiproxy/pkg/balance/router"
 	pnet "github.com/pingcap/tiproxy/pkg/proxy/net"
 	"github.com/pingcap/tiproxy/pkg/proxy/proxyprotocol"
 	"github.com/siddontang/go/hack"
@@ -23,6 +25,7 @@ const unknownAuthPlugin = "auth_unknown_plugin"
 const requiredFrontendCaps = pnet.ClientProtocol41
 const defRequiredBackendCaps = pnet.ClientDeprecateEOF
 const ER_INVALID_SEQUENCE = 8052
+const ER_SECURE_TRANSPORT_REQUIRED = 3159
 
 // maxAuthPacketSize limits buffered client auth packets to avoid OOM.
 // It applies to the handshake response and COM_CHANGE_USER. Both carry a user
@@ -52,20 +55,24 @@ const SupportedServerCapabilities = pnet.ClientLongPassword | pnet.ClientFoundRo
 
 // Authenticator handshakes with the client and the backend.
 type Authenticator struct {
-	dbname            string // default database name
-	user              string
-	attrs             map[string]string
-	capability        pnet.Capability
-	zstdLevel         int
-	collation         uint8
-	proxyProtocol     bool
-	requireBackendTLS bool
+	dbname              string // default database name
+	user                string
+	attrs               map[string]string
+	capability          pnet.Capability
+	zstdLevel           int
+	collation           uint8
+	proxyProtocol       bool
+	requireBackendTLS   bool
+	requireFrontendTLS  config.RequireFrontendTLS
+	fromPublicEndpoints func(addr net.Addr) bool
 }
 
 func NewAuthenticator(config *BCConfig) *Authenticator {
 	auth := &Authenticator{
-		proxyProtocol:     config.ProxyProtocol,
-		requireBackendTLS: config.RequireBackendTLS,
+		proxyProtocol:       config.ProxyProtocol,
+		requireBackendTLS:   config.RequireBackendTLS,
+		requireFrontendTLS:  config.RequireFrontendTLS,
+		fromPublicEndpoints: config.FromPublicEndpoints,
 	}
 	return auth
 }
@@ -133,7 +140,20 @@ func (auth *Authenticator) handshakeFirstTime(ctx context.Context, logger *zap.L
 	}
 	isSSL := pnet.ParseSSLRequestOrHandshakeResp(pkt)
 	frontendCapability := pnet.Capability(binary.LittleEndian.Uint32(pkt))
+	requireTLS, err := auth.frontendTLSRequired(logger, cctx, clientIO, handshakeHandler)
+	if err != nil {
+		return errors.Wrap(err, ErrProxyErr)
+	}
+	if requireTLS && !isSSL {
+		if writeErr := writeSecureTransportRequired(clientIO); writeErr != nil {
+			return writeErr
+		}
+		return ErrFrontendTLSRequired
+	}
 	if isSSL {
+		if frontendTLSConfig == nil {
+			return errors.Wrapf(ErrClientHandshake, "frontend TLS is not configured")
+		}
 		if _, err = clientIO.ServerTLSHandshake(frontendTLSConfig); err != nil {
 			return errors.Wrap(ErrClientHandshake, err)
 		}
@@ -288,6 +308,38 @@ loop:
 			}
 		}
 	}
+}
+
+func (auth *Authenticator) frontendTLSRequired(logger *zap.Logger, cctx ConnContext, clientIO pnet.PacketIO, handshakeHandler HandshakeHandler) (bool, error) {
+	if !auth.requireFrontendTLS.Active() {
+		return false, nil
+	}
+	fromPublic := auth.fromPublicEndpoints != nil && auth.fromPublicEndpoints(clientIO.ProxyAddr())
+	return auth.requireFrontendTLS.RequiresTLS(fromPublic, func() (string, error) {
+		clientInfo := router.ClientInfo{
+			ClientAddr: clientIO.RemoteAddr(),
+			ProxyAddr:  clientIO.ProxyAddr(),
+		}
+		if addr, ok := cctx.Value(ConnContextKeyConnAddr).(string); ok {
+			_, port, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				logger.Error("checking port failed", zap.String("listener_addr", addr), zap.Error(splitErr))
+			} else {
+				clientInfo.ListenerPort = port
+			}
+		}
+		keyspace, lookupErr := handshakeHandler.LookupKeyspace(cctx, clientInfo)
+		if lookupErr != nil {
+			logger.Warn("failed to resolve keyspace for frontend TLS", zap.Error(lookupErr), zap.Bool("public", fromPublic))
+			return "", lookupErr
+		}
+		return keyspace, nil
+	})
+}
+
+func writeSecureTransportRequired(clientIO pnet.PacketIO) error {
+	return clientIO.WritePacket(pnet.MakeErrPacket(mysql.NewError(ER_SECURE_TRANSPORT_REQUIRED,
+		"Connections using insecure transport are prohibited while require-frontend-tls is enabled")), true)
 }
 
 func readClientHandshakePacket(clientIO pnet.PacketIO) ([]byte, error) {

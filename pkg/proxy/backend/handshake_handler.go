@@ -44,6 +44,8 @@ type HandshakeHandler interface {
 	HandleHandshakeResp(ctx ConnContext, resp *pnet.HandshakeResp) error
 	HandleHandshakeErr(ctx ConnContext, err *mysql.MyError) bool // return true means retry connect
 	GetRouter(ctx ConnContext, resp *pnet.HandshakeResp) (router.Router, error)
+	// LookupKeyspace resolves the logical cluster before the handshake response is available.
+	LookupKeyspace(ctx ConnContext, clientInfo router.ClientInfo) (string, error)
 	OnHandshake(ctx ConnContext, to string, err error, src ErrorSource)
 	OnConnClose(ctx ConnContext, src ErrorSource) error
 	OnTraffic(ctx ConnContext)
@@ -81,6 +83,23 @@ func (handler *DefaultHandshakeHandler) GetRouter(ctx ConnContext, resp *pnet.Ha
 	return ns.GetRouter(), nil
 }
 
+func (handler *DefaultHandshakeHandler) LookupKeyspace(ctx ConnContext, clientInfo router.ClientInfo) (string, error) {
+	if handler.nsManager == nil {
+		return "", errors.New("failed to find a namespace")
+	}
+	// The username is not available until after the TLS decision, so use the default namespace.
+	ns, ok := handler.nsManager.GetNamespace("default")
+	if !ok {
+		return "", errors.New("failed to find a namespace")
+	}
+	rt := ns.GetRouter()
+	if rt == nil {
+		return "", errors.New("failed to find a router")
+	}
+	ctx.UpdateLogger(zap.String("ns", ns.Name()))
+	return rt.LookupKeyspace(clientInfo)
+}
+
 func (handler *DefaultHandshakeHandler) OnHandshake(ConnContext, string, error, ErrorSource) {
 }
 
@@ -110,6 +129,7 @@ func (handler *DefaultHandshakeHandler) GetServerVersion() string {
 
 type CustomHandshakeHandler struct {
 	getRouter           func(ctx ConnContext, resp *pnet.HandshakeResp) (router.Router, error)
+	lookupKeyspace      func(ctx ConnContext, clientInfo router.ClientInfo) (string, error)
 	onHandshake         func(ConnContext, string, error, ErrorSource)
 	onTraffic           func(ConnContext)
 	onConnClose         func(ConnContext, ErrorSource) error
@@ -124,6 +144,14 @@ func (h *CustomHandshakeHandler) GetRouter(ctx ConnContext, resp *pnet.Handshake
 		return h.getRouter(ctx, resp)
 	}
 	return nil, errors.New("no router")
+}
+
+func (h *CustomHandshakeHandler) LookupKeyspace(ctx ConnContext, clientInfo router.ClientInfo) (string, error) {
+	if h.lookupKeyspace != nil {
+		return h.lookupKeyspace(ctx, clientInfo)
+	}
+	// Username is unavailable before the handshake response, so GetRouter cannot be reused here.
+	return "", errors.New("failed to resolve a unique keyspace")
 }
 
 func (h *CustomHandshakeHandler) OnHandshake(ctx ConnContext, addr string, err error, src ErrorSource) {

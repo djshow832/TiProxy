@@ -98,6 +98,17 @@ func (g *Group) parseValues() error {
 	return nil
 }
 
+// uniqueKeyspace returns the single keyspace shared by every backend in the group.
+func (g *Group) uniqueKeyspace() (string, error) {
+	g.Lock()
+	defer g.Unlock()
+	keyspaces := make([]string, 0, len(g.backends))
+	for _, backend := range g.backends {
+		keyspaces = append(keyspaces, backend.Keyspace())
+	}
+	return uniqueKeyspace(keyspaces)
+}
+
 func (g *Group) Match(clientInfo ClientInfo) bool {
 	switch g.matchType {
 	case MatchClientCIDR, MatchProxyCIDR:

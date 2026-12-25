@@ -177,6 +177,13 @@ redact-info-log = true
 
 # require-backend-tls = false
 
+# Require TLS on new frontend SQL connections. Existing sessions are unchanged.
+# Dedicated clusters use enabled. Premium and Essential V2 list keyspaces per entry.
+# [security.require-frontend-tls]
+# enabled = false
+# public-keyspaces = []
+# private-keyspaces = []
+
 [advance]
 
 # ignore-wrong-namespace = true
